@@ -40,6 +40,13 @@
     .notification-item small{font-size:10px;color:var(--muted)}
     .notification-actions a{display:inline-block;margin-top:8px;border-radius:7px;background:var(--forest);padding:6px 9px;color:var(--paper);font-size:11px;font-weight:700;text-decoration:none}
     .notification-empty{padding:22px 14px;text-align:center;color:var(--muted);font-size:12px}
+    .toast-stack{position:fixed;top:18px;right:18px;z-index:50;display:grid;gap:10px;width:min(360px,calc(100vw - 36px))}
+    .toast{background:var(--white);border:1px solid var(--line);border-left:4px solid var(--growth);border-radius:12px;padding:13px 15px;box-shadow:0 12px 28px rgba(38,36,31,.16);animation:toast-in .2s ease-out}
+    .toast strong{display:block;color:var(--forest);font-size:13px;padding-right:22px}
+    .toast p{margin:5px 0 0;font-size:12px;line-height:1.45;color:var(--ink)}
+    .toast a{display:inline-block;margin-top:8px;color:var(--growth);font-size:11px;font-weight:700;text-decoration:none}
+    .toast-close{float:right;border:0;background:transparent;color:var(--muted);font-size:18px;cursor:pointer}
+    @keyframes toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
     .bell{font-size:21px;line-height:1;transform:rotate(45deg);display:block}
     .notification-dot{position:absolute;top:-4px;right:-4px;min-width:17px;height:17px;padding:0 4px;border-radius:99px;background:var(--clay);border:2px solid var(--white);color:white;font-size:9px;display:grid;place-items:center;font-weight:800}
     .profile-menu{position:relative}
@@ -277,9 +284,62 @@
   </div>
 </div>
 
+<div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 <script>
 function openPayment(){document.getElementById('paymentModal').style.display='flex'}
 function closePayment(){document.getElementById('paymentModal').style.display='none'}
+
+let notificationCursor = null;
+async function pollNotifications(){
+  try{
+    const after = notificationCursor === null ? 0 : notificationCursor;
+    const response = await fetch('/api/notifications?after_id=' + after, {credentials:'same-origin'});
+    if(!response.ok) return;
+    const items = await response.json();
+    if(!Array.isArray(items)) return;
+
+    if(notificationCursor === null){
+      notificationCursor = items.reduce((latest,item)=>Math.max(latest,Number(item.id)||0),0);
+      return;
+    }
+
+    items.forEach(item=>{
+      const id = Number(item.id)||0;
+      if(id > notificationCursor) showNotificationToast(item);
+      notificationCursor = Math.max(notificationCursor,id);
+    });
+  }catch(error){
+    // A temporary notification polling failure should not affect the dashboard.
+  }
+}
+
+function showNotificationToast(item){
+  const stack = document.getElementById('toastStack');
+  if(!stack) return;
+  const toast = document.createElement('article');
+  toast.className = 'toast';
+  const close = document.createElement('button');
+  close.className = 'toast-close';
+  close.type = 'button';
+  close.setAttribute('aria-label','Dismiss notification');
+  close.textContent = '×';
+  close.onclick = ()=>toast.remove();
+
+  const title = document.createElement('strong');
+  title.textContent = item.title || 'New notification';
+  const message = document.createElement('p');
+  message.textContent = item.message || '';
+  const link = document.createElement('a');
+  link.href = '/notifications';
+  link.textContent = 'View notifications';
+
+  toast.append(close,title,message,link);
+  stack.appendChild(toast);
+  window.setTimeout(()=>toast.remove(),7000);
+}
+
+pollNotifications();
+window.setInterval(pollNotifications,10000);
 </script>
 </body>
 </html>
