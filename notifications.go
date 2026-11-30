@@ -25,7 +25,7 @@ func GetNotificationsAfter(db *sql.DB, memberID, afterID int64) ([]NotificationT
 		SELECT id, title, message, type, created_at
 		FROM notifications
 		WHERE member_id = ? AND id > ?
-		ORDER BY id ASC
+		ORDER BY id DESC
 		LIMIT 20
 	`, memberID, afterID)
 	if err != nil {
