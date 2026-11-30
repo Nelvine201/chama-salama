@@ -199,6 +199,13 @@
       </div>
     </section>
 
+    {{if eq .ActiveChamaStatus "closed"}}
+    <section style="margin-top:16px;padding:14px 16px;border:1px solid #c96f4a55;border-radius:12px;background:#c96f4a12">
+      <strong style="display:block;color:#9b4c32;font-size:14px">Chama Closed</strong>
+      <p style="margin:4px 0 0;color:var(--muted);font-size:13px">This Chama is closed and is no longer accepting new members.</p>
+    </section>
+    {{end}}
+
     <section class="payment">
       <div class="payment-copy">
         <div class="payment-icon">M</div>
