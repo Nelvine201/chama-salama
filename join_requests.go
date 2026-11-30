@@ -96,13 +96,13 @@ func CreateJoinRequest(db *sql.DB, chamaID, memberID int64, phone, note string, 
 		return fmt.Errorf("you must agree to the group rules")
 	}
 
-	var lifecycleStatus string
+	var lifecycleStatus, chamaName string
 	var maxParticipants int
 	err := db.QueryRow(`
-		SELECT lifecycle_status, COALESCE(max_participants, 0)
+		SELECT lifecycle_status, COALESCE(max_participants, 0), name
 		FROM chamas
 		WHERE id = ?
-	`, chamaID).Scan(&lifecycleStatus, &maxParticipants)
+	`, chamaID).Scan(&lifecycleStatus, &maxParticipants, &chamaName)
 	if err != nil {
 		return fmt.Errorf("chama not found")
 	}
@@ -156,7 +156,19 @@ func CreateJoinRequest(db *sql.DB, chamaID, memberID int64, phone, note string, 
 			(chama_id, member_id, phone, note, agreed_to_rules, status)
 		VALUES (?, ?, ?, ?, 1, 'pending')
 	`, chamaID, memberID, phone, note)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Notification delivery is best-effort; it must not undo a valid join request.
+	_ = CreateChamaAdminNotification(
+		db,
+		chamaID,
+		"New Chama join request",
+		fmt.Sprintf("A new member has requested to join %s.", chamaName),
+		"join_request",
+	)
+	return nil
 }
 
 func GetMyJoinRequests(db *sql.DB, memberID int64) ([]JoinRequest, error) {
