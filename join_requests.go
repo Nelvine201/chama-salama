@@ -37,7 +37,12 @@ type JoinRequest struct {
 
 func GetPublicChamas(db *sql.DB) ([]PublicChama, error) {
 	rows, err := db.Query(`
-        SELECT c.id, c.name, COALESCE(c.description, ''), 'Open',
+        SELECT c.id, c.name, COALESCE(c.description, ''),
+               CASE LOWER(c.lifecycle_status)
+                   WHEN 'closed' THEN 'Closed'
+                   WHEN 'active' THEN 'Active'
+                   ELSE 'Open'
+               END,
                COALESCE(gs.contribution_amount, 0), COALESCE(gs.frequency, ''),
                COUNT(CASE WHEN cm.status = 'active' THEN 1 END),
                COALESCE(c.max_participants, 0), COALESCE(gs.number_of_rounds, 0),
@@ -47,7 +52,7 @@ func GetPublicChamas(db *sql.DB) ([]PublicChama, error) {
         FROM chamas c
         LEFT JOIN group_settings gs ON gs.chama_id = c.id
         LEFT JOIN chama_members cm ON cm.chama_id = c.id
-        GROUP BY c.id, c.name, c.description, gs.contribution_amount, gs.frequency,
+        GROUP BY c.id, c.name, c.description, c.lifecycle_status, gs.contribution_amount, gs.frequency,
                  c.max_participants, gs.number_of_rounds, gs.payout_method,
                  gs.grace_period_days, gs.late_penalty_type, gs.late_penalty_amount,
                  gs.welfare_reserve_amount, gs.approval_threshold
@@ -67,7 +72,7 @@ func GetPublicChamas(db *sql.DB) ([]PublicChama, error) {
 			&c.LatePenaltyAmount, &c.WelfareReserve, &c.ApprovalThreshold); err != nil {
 			return nil, err
 		}
-		if c.MaxParticipants > 0 && c.ActiveMembers >= c.MaxParticipants {
+		if c.Status == "Open" && c.MaxParticipants > 0 && c.ActiveMembers >= c.MaxParticipants {
 			c.Status = "Full"
 		}
 		result = append(result, c)
