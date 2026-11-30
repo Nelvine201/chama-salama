@@ -534,11 +534,13 @@ func startServer(db *sql.DB) {
 			activeChamaID, _ = strconv.ParseInt(chamaIDStr, 10, 64)
 		}
 		var activeChamaName string
+		var activeChamaStatus string
 		found := false
 		for _, c := range chamas {
 			if activeChamaID == 0 || c.ChamaID == activeChamaID {
 				activeChamaID = c.ChamaID
 				activeChamaName = c.ChamaName
+				activeChamaStatus = c.LifecycleStatus
 				activeRole = c.Role
 				found = true
 				break
@@ -571,6 +573,7 @@ func startServer(db *sql.DB) {
 			FirstName           string
 			ActiveChamaID       int64
 			ActiveChamaName     string
+			ActiveChamaStatus   string
 			ActiveRole          string
 			Chamas              []ChamaMembership
 			Balance             float64
@@ -590,6 +593,7 @@ func startServer(db *sql.DB) {
 			FirstName:           firstName,
 			ActiveChamaID:       activeChamaID,
 			ActiveChamaName:     activeChamaName,
+			ActiveChamaStatus:   activeChamaStatus,
 			ActiveRole:          activeRole,
 			Chamas:              chamas,
 			Balance:             balance,
