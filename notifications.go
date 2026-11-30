@@ -21,13 +21,25 @@ type NotificationToast struct {
 }
 
 func GetNotificationsAfter(db *sql.DB, memberID, afterID int64) ([]NotificationToast, error) {
-	rows, err := db.Query(`
+	query := `
 		SELECT id, title, message, type, created_at
 		FROM notifications
 		WHERE member_id = ? AND id > ?
-		ORDER BY id DESC
+		ORDER BY id ASC
 		LIMIT 20
-	`, memberID, afterID)
+	`
+	if afterID == 0 {
+		// Establish the initial cursor from the newest existing notification.
+		query = `
+			SELECT id, title, message, type, created_at
+			FROM notifications
+			WHERE member_id = ? AND id > ?
+			ORDER BY id DESC
+			LIMIT 1
+		`
+	}
+
+	rows, err := db.Query(query, memberID, afterID)
 	if err != nil {
 		return nil, err
 	}
