@@ -866,6 +866,31 @@ func startServer(db *sql.DB) {
 
 		http.Redirect(w, r, "/notifications", http.StatusSeeOther)
 	})
+	http.HandleFunc("/api/notifications", func(w http.ResponseWriter, r *http.Request) {
+		memberID, err := getLoggedInMemberID(r, db)
+		if err != nil {
+			http.Error(w, "Not authenticated", http.StatusUnauthorized)
+			return
+		}
+
+		afterID, err := strconv.ParseInt(r.URL.Query().Get("after_id"), 10, 64)
+		if err != nil || afterID < 0 {
+			http.Error(w, "Invalid notification cursor", http.StatusBadRequest)
+			return
+		}
+
+		notifications, err := GetNotificationsAfter(db, memberID, afterID)
+		if err != nil {
+			http.Error(w, "Failed to load notifications", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(notifications); err != nil {
+			return
+		}
+	})
+
 	http.HandleFunc("/notifications", func(w http.ResponseWriter, r *http.Request) {
 		memberID, err := getLoggedInMemberID(r, db)
 		if err != nil {
