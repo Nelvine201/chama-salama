@@ -12,6 +12,73 @@ type Notification struct {
 	CreatedAt   string
 }
 
+type NotificationToast struct {
+	ID        int64  `json:"id"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	Type      string `json:"type"`
+	CreatedAt string `json:"created_at"`
+}
+
+func GetNotificationsAfter(db *sql.DB, memberID, afterID int64) ([]NotificationToast, error) {
+	rows, err := db.Query(`
+		SELECT id, title, message, type, created_at
+		FROM notifications
+		WHERE member_id = ? AND id > ?
+		ORDER BY id ASC
+		LIMIT 20
+	`, memberID, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []NotificationToast
+	for rows.Next() {
+		var n NotificationToast
+		if err := rows.Scan(&n.ID, &n.Title, &n.Message, &n.Type, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, n)
+	}
+	return result, rows.Err()
+}
+
+func CreateChamaAdminNotification(db *sql.DB, chamaID int64, title, message, notificationType string) error {
+	rows, err := db.Query(`
+		SELECT member_id
+		FROM chama_members
+		WHERE chama_id = ? AND role = 'admin' AND status = 'active'
+	`, chamaID)
+	if err != nil {
+		return err
+	}
+
+	var adminIDs []int64
+	for rows.Next() {
+		var memberID int64
+		if err := rows.Scan(&memberID); err != nil {
+			rows.Close()
+			return err
+		}
+		adminIDs = append(adminIDs, memberID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	for _, memberID := range adminIDs {
+		if err := CreateNotification(db, memberID, title, message, notificationType); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func GetNotifications(db *sql.DB, memberID int64) ([]Notification, error) {
 	rows, err := db.Query(`SELECT id, title, message, type, reference_id, read_at, created_at
         FROM notifications WHERE member_id = ? ORDER BY id DESC`, memberID)
