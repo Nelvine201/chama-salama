@@ -1,75 +1,52 @@
 # Chama Salama
 
-**An offline-first savings group management system, built for how chamas actually meet in Kenya.**
+**A digital, multi-Chama savings group (ROSCA) management platform built for how chamas operate.**
 
-**Live landing page:** https://nelvine201.github.io/chama-salama/
+- **Live Application:** https://chama-salama.onrender.com
+- **Landing Page:** https://nelvine201.github.io/chama-salama/
 
 ---
 
 ## The Problem
 
-Chamas — informal savings and investment groups — are a huge part of everyday financial life in Kenya. Most of them are still run on notebooks, WhatsApp threads, and memory. That works, until:
+Traditional chamas often rely on manual notebooks, spreadsheets, and messaging threads to coordinate contributions and payouts. That leads to:
 
-- Someone forgets who paid this cycle
-- There's a dispute over whose turn it is to receive the payout
-- A member misses a meeting and loses track of their contribution history
-- The group meets somewhere with no reliable internet — a living room, a rural gathering spot, a church hall — and any app that assumes constant connectivity simply doesn't work there
-- Money needs to be withdrawn, and there's no clear, enforced process for more than one person to agree to it
-
-Existing chama apps (Chamasoft, MyChama, ChamaPro, and others) solve parts of this, but they're built assuming constant internet access, and none combine offline-first reliability with enforced multi-person withdrawal approval.
+- Difficulty tracking individual member contributions across cycles
+- Poor visibility into group financial balances and payout schedules
+- Friction when managing multiple savings groups at once
+- Delays in confirming M-Pesa payments
+- Lack of enforced dual-approval controls before funds are withdrawn
 
 ## The Solution
 
-Chama Salama is a Go-based backend (with a growing UI) that treats a chama's contribution and payout record as a single source of truth — one that works whether or not the group has internet at the moment.
+Chama Salama brings group savings into a centralized platform where a single account can create, join, and manage multiple independent Chamas. Each Chama maintains its own members, contribution rules, savings cycles, fixed payout rotation, audit history, and lifecycle status (`forming`, `active`, `closed`).
 
-Its core design decisions all trace back to real chama behavior:
+Key design principles:
 
-- **Offline-first**: contributions can be recorded with zero connectivity and sync automatically once a connection returns, instead of failing or requiring internet to function at all
-- **M-Pesa integration (Daraja sandbox)**: online contributions can be paid directly via STK push, with Safaricom's confirmation automatically updating the record
-- **Multi-signature withdrawals**: no single person — not even the treasurer — can move money out alone. A withdrawal only becomes approved once at least 3 members have individually signed off on it
-- **Transparent roles**: every member is also just a member — admins see the same contribution history everyone else does, plus additional management controls, not a separate hidden view
+- **Multi-Chama architecture:** One account accesses multiple Chamas independently without mixing records.
+- **Fixed payout rotation:** Payout order is predetermined in active member join order, and cycles only advance once every active member has fully funded the current round.
+- **M-Pesa STK Push integration (Daraja sandbox):** Contributions are initiated via STK push and confirmed asynchronously via a durable callback queue (`daraja_callback_queue`) with receipt/amount/phone verification.
+- **Dual-role withdrawal approvals:** Withdrawals require individual approval from both an **Admin** and a **Treasurer** (excluding the requester) before being marked `DISBURSED`.
+- **Non-custodial record-keeping:** Chama Salama tracks contributions, rotations, and authorizations without holding member funds.
 
-## How It Works
+## What's Built
 
-1. **A member registers** — name, phone or email, password (hashed with bcrypt, never stored in plain text), and must accept terms and conditions (versioned and timestamped) before an account is created. Duplicate phone/email registrations are blocked.
-2. **They log in** using either their phone or email plus their password, verified against the stored hash. Invalid credentials return the same generic error whether the account exists or not, so no information leaks about who is or isn't registered.
-3. **They complete their profile** — national ID, location, next of kin — details a chama constitution typically requires, added after initial registration rather than as a barrier to signing up.
-4. **Contributions get recorded** either directly (already confirmed) or offline (queued as `pending`, with a `sync_queue` entry). Once connectivity returns, a sync process picks up every pending contribution and marks it `synced`.
-5. **Real M-Pesa payments** go through Safaricom's Daraja API: an STK push prompt is sent to the payer's phone, and Safaricom's callback (received by the app's own `/callback` endpoint) confirms the result.
-6. **The dashboard** pulls all of this together — group balance, the group's contribution amount and frequency, and a live feed of recent contributions.
-7. **Withdrawals** are requested by any member, then require 3 separate members to individually approve before the status changes to `approved`. A member can't approve the same withdrawal twice.
-8. **Admins** can set the group's contribution amount/frequency and view the full member list — same account, same person, just with additional controls layered on top of their normal member view.
-
-## What's Built So Far
-
-- Member registration, validated, duplicate-checked, T&Cs-enforced
-- Login with bcrypt password verification
-- Profile completion (national ID, location, next of kin)
-- Contribution recording — online and offline, with a working sync queue
-- Daraja sandbox integration — access tokens, STK push, and a live, internet-reachable callback endpoint (tested end-to-end via ngrok)
-- Admin controls — group settings, member listing
-- A styled dashboard showing balance, settings, and recent contributions
-- Multi-signature withdrawal approval, with duplicate-approval protection
-- A deployed, branded static landing page
-
-## What's Not Built Yet (Stretch)
-
-- Group chat / issue raising
-- Fines and penalties for late contributions
-- Voting/polls for group decisions
-- SMS notifications
-- True cryptographic digital signatures for withdrawal approval (currently a simplified confirmation, not public/private key signing)
-- USSD access for members without smartphones
-- A publicly deployed backend (currently runs locally; only the static landing page is live)
+- **Authentication & Profiles:** Registration with bcrypt password hashing and versioned T&Cs, session cookie login, profile completion (national ID, location, next of kin, notification preferences).
+- **Multi-Chama Management:** Create Chamas with configurable rules, discover public Chamas (`Open`, `Full`, `Closed`), submit/review join requests, invite members/treasurers, activate forming Chamas, edit Chama settings, and close Chamas.
+- **M-Pesa Contributions & Callbacks:** STK push initiation (`/stk-push`), durable callback intake (`/callback`), retry worker, and M-Pesa receipt tracking.
+- **Cycles, Rotation & Ledger:** Automatic cycle creation, rotation schedule (`/rotation`) with full-funding enforcement on `/rotation/complete`, audit history (`/history`), searchable master ledger (`/ledger`), and PDF statement export (`/ledger/pdf`).
+- **Multi-Sig Withdrawals:** Request (`/withdraw/request-page`), approve (`/withdraw/approve-page` via `internal/multisig`), and reject (`/withdraw/reject`) workflows.
+- **Dashboard & Real-Time Notifications:** Multi-Chama switcher, cycle progress, live toast polling (`/api/notifications`), and notification inbox (`/notifications`).
 
 ## Tech Stack
 
-- **Backend:** Go, using the standard `net/http` package
-- **Database:** SQLite, via the pure-Go `modernc.org/sqlite` driver (no C compiler required)
-- **Password hashing:** bcrypt
-- **Payments:** Safaricom Daraja API (sandbox only — no real money is processed)
-- **Version control:** Git, hosted on GitHub, with a feature-branch workflow throughout
-- **Landing page:** static HTML/CSS, deployed via GitHub Pages
+- **Backend:** Go (`net/http`, `html/template`)
+- **Frontend:** Server-rendered HTML with Tailwind CSS
+- **Local Database:** SQLite (`modernc.org/sqlite`)
+- **Production Database:** Turso (`libsql-client-go`)
+- **Authentication:** Session-based cookies + `bcrypt`
+- **Payments:** Safaricom M-Pesa Daraja API (sandbox)
+- **Hosting:** Render (backend) & GitHub Pages (`docs/` landing page)
 
 ## Running Locally
 
@@ -77,18 +54,26 @@ Its core design decisions all trace back to real chama behavior:
 git clone https://github.com/Nelvine201/chama-salama.git
 cd chama-salama
 
-# Build the database from schema
-sqlite3 chama.db < schema.sql
-
-# Set Daraja sandbox credentials (optional, only needed for payment testing)
+# Optional: configure Daraja sandbox credentials & callback URL for STK Push testing
 export DARAJA_CONSUMER_KEY="your_key"
 export DARAJA_CONSUMER_SECRET="your_secret"
+export DARAJA_CALLBACK_URL="https://your-callback-host/callback"
+
+# Optional: connect to Turso instead of local chama.db
+export TURSO_DATABASE_URL="libsql://your-db.turso.io"
+export TURSO_AUTH_TOKEN="your_token"
 
 go run .
 ```
 
-Server starts on `http://localhost:8080`.
+The app automatically applies `schema.sql` and incremental migrations on startup and starts on `http://localhost:8080`.
+
+To run the test suite:
+
+```bash
+go test ./...
+```
 
 ## Project Status
 
-This is a personal training project for LakeHub Zone01 (Q1). It is not a production financial system — no real money is processed, and Daraja integration runs in sandbox mode only.
+Chama Salama runs in **Daraja sandbox mode** for training and demonstration purposes and is not a production custodial financial system.

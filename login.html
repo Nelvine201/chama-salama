@@ -114,7 +114,7 @@
       {{else}}
       <p style="margin-top: 16px; font-size: 13px;">
         Don't have an account?
-        <a href="/register-page?next={{.Next}}">Create one</a>
+        <a href="/register-page{{if .Next}}?next={{.Next}}{{end}}">Create one</a>
       </p>
       {{end}}
     </div>

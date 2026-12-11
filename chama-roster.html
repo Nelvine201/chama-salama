@@ -42,7 +42,20 @@
       {{end}}
     </div>
 
-    {{if .IsAdmin}}
+    {{if and .IsAdmin .IsForming}}
+    <div class="card">
+      <h2>Activate Chama</h2>
+      {{if .CanActivate}}
+        <p style="font-size: 13px; color: #555; margin-top: 0;">All activation requirements are met. Activate this Chama to open contribution cycles and payouts.</p>
+        <form action="/chama/activate" method="POST">
+          <input type="hidden" name="chama_id" value="{{.ChamaID}}">
+          <button type="submit">Activate Chama</button>
+        </form>
+      {{else}}
+        <p style="font-size: 13px; color: #c96f4a; margin: 0;">Not ready to activate yet: {{.ActivationNote}}.</p>
+      {{end}}
+    </div>
+
     <div class="card">
       <h2>Invite a member</h2>
       <form action="/chama/invite" method="POST">
@@ -53,8 +66,6 @@
         <select name="role">
           <option value="member">Member</option>
           <option value="treasurer">Treasurer</option>
-          <option value="secretary">Secretary</option>
-          <option value="admin">Admin</option>
         </select>
         <button type="submit">Send invitation</button>
       </form>
@@ -62,7 +73,7 @@
     </div>
     {{end}}
 
-    <p style="margin-top: 16px; font-size: 13px;"><a href="/chama/my-chamas">Back to My Chamas</a></p>
+    <p style="margin-top: 16px; font-size: 13px;"><a href="/chama/my-chamas">Back to My Chamas</a> · <a href="/dashboard?chama_id={{.ChamaID}}">Dashboard</a></p>
   </main>
 </body>
 </html>

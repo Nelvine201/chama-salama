@@ -128,7 +128,7 @@
       {{if .Message}}
       <p class="message">{{.Message}}</p>
       {{end}}
-      <p style="margin-top: 16px; font-size: 13px;">Already have an account? <a href="/login-page">Sign in</a></p>
+      <p style="margin-top: 16px; font-size: 13px;">Already have an account? <a href="/login-page{{if .Next}}?next={{.Next}}{{end}}">Sign in</a></p>
     </div>
   </main>
 </body>

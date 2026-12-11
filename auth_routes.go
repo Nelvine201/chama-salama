@@ -47,21 +47,21 @@ func registerAuthRoutes(db *sql.DB) {
 
 		identifier := strings.TrimSpace(r.FormValue("identifier"))
 		password := r.FormValue("password")
+		next := safeNextPath(r.FormValue("next"))
 
 		member, err := CheckLogin(db, identifier, password)
 		if err != nil {
-			http.Error(w, "Invalid credentials", http.StatusUnauthorized)
+			renderLoginPage(w, http.StatusUnauthorized, next, false, "Invalid credentials")
 			return
 		}
 
 		token, err := createSession(db, member.ID)
 		if err != nil {
-			http.Error(w, "Failed to create session", http.StatusInternalServerError)
+			renderLoginPage(w, http.StatusInternalServerError, next, false, "Failed to create session")
 			return
 		}
 		setSessionCookie(w, r, token)
 
-		next := safeNextPath(r.FormValue("next"))
 		if next == "" {
 			next = "/dashboard"
 		}
@@ -91,18 +91,19 @@ func registerAuthRoutes(db *sql.DB) {
 		phone := strings.TrimSpace(r.FormValue("phone"))
 		email := strings.TrimSpace(r.FormValue("email"))
 		password := r.FormValue("password")
-		if name == "" || password == "" {
-			http.Error(w, "Full name and password are required", http.StatusBadRequest)
-			return
-		}
-
-		_, err := CreateMember(db, name, phone, email, password, "member", true)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
+		termsAccepted := r.FormValue("terms_accepted") == "true"
 		next := safeNextPath(r.FormValue("next"))
+		if name == "" || password == "" {
+			renderRegisterPage(w, http.StatusBadRequest, next, "Full name and password are required")
+			return
+		}
+
+		_, err := CreateMember(db, name, phone, email, password, "member", termsAccepted)
+		if err != nil {
+			renderRegisterPage(w, http.StatusBadRequest, next, err.Error())
+			return
+		}
+
 		target := "/login-page"
 		if next != "" {
 			target += "?next=" + url.QueryEscape(next)

@@ -26,6 +26,43 @@ type PendingWithdrawalApproval struct {
 	CurrentMemberSigned bool
 }
 
+func renderTemplate(w http.ResponseWriter, status int, file string, data any) {
+	tmpl, err := template.ParseFiles(file)
+	if err != nil {
+		http.Error(w, "Failed to load page template", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
+	if err := tmpl.Execute(w, data); err != nil {
+		fmt.Printf("template %s execute error: %v\n", file, err)
+	}
+}
+
+func renderRegisterPage(w http.ResponseWriter, status int, next, message string) {
+	renderTemplate(w, status, "register.html", struct {
+		Next    string
+		Message string
+	}{
+		Next:    next,
+		Message: message,
+	})
+}
+
+func renderLoginPage(w http.ResponseWriter, status int, next string, authenticated bool, message string) {
+	renderTemplate(w, status, "login.html", struct {
+		Next          string
+		Authenticated bool
+		Message       string
+	}{
+		Next:          next,
+		Authenticated: authenticated,
+		Message:       message,
+	})
+}
+
 func startServer(db *sql.DB) {
 	startDarajaCallbackWorker(db)
 	multisigService := multisig.NewService(db)
@@ -34,8 +71,7 @@ func startServer(db *sql.DB) {
 	registerAuthRoutes(db)
 
 	http.HandleFunc("/register-page", func(w http.ResponseWriter, r *http.Request) {
-		tmpl := template.Must(template.ParseFiles("register.html"))
-		tmpl.Execute(w, struct{ Next string }{Next: safeNextPath(r.URL.Query().Get("next"))})
+		renderRegisterPage(w, http.StatusOK, safeNextPath(r.URL.Query().Get("next")), "")
 	})
 	http.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -43,30 +79,29 @@ func startServer(db *sql.DB) {
 			return
 		}
 
-		name := r.FormValue("name")
-		phone := r.FormValue("phone")
-		email := r.FormValue("email")
+		name := strings.TrimSpace(r.FormValue("name"))
+		phone := strings.TrimSpace(r.FormValue("phone"))
+		email := strings.TrimSpace(r.FormValue("email"))
 		password := r.FormValue("password")
-		role := "member"
 		termsAccepted := r.FormValue("terms_accepted") == "true"
+		next := safeNextPath(r.FormValue("next"))
 
-		_, err := CreateMember(db, name, phone, email, password, role, termsAccepted)
+		_, err := CreateMember(db, name, phone, email, password, "member", termsAccepted)
 		if err != nil {
-			fmt.Fprintln(w, "Registration failed:", err)
+			renderRegisterPage(w, http.StatusBadRequest, next, err.Error())
 			return
 		}
 
-		http.Redirect(w, r, "/login-page", http.StatusSeeOther)
+		target := "/login-page"
+		if next != "" {
+			target += "?next=" + url.QueryEscape(next)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 	})
 	http.HandleFunc("/login-page", func(w http.ResponseWriter, r *http.Request) {
 		next := safeNextPath(r.URL.Query().Get("next"))
 		_, sessionErr := getLoggedInMemberID(r, db)
-
-		tmpl := template.Must(template.ParseFiles("login.html"))
-		tmpl.Execute(w, struct {
-			Next          string
-			Authenticated bool
-		}{Next: next, Authenticated: sessionErr == nil})
+		renderLoginPage(w, http.StatusOK, next, sessionErr == nil, "")
 	})
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -74,28 +109,27 @@ func startServer(db *sql.DB) {
 			return
 		}
 
-		identifier := r.FormValue("identifier")
+		identifier := strings.TrimSpace(r.FormValue("identifier"))
 		password := r.FormValue("password")
+		next := safeNextPath(r.FormValue("next"))
 
 		member, err := CheckLogin(db, identifier, password)
 		if err != nil {
-			fmt.Fprintln(w, "Login failed:", err)
+			renderLoginPage(w, http.StatusUnauthorized, next, false, "Invalid phone/email or password.")
 			return
 		}
 
 		token, err := createSession(db, member.ID)
 		if err != nil {
-			fmt.Fprintln(w, "Failed to create session:", err)
+			renderLoginPage(w, http.StatusInternalServerError, next, false, "Failed to create session.")
 			return
 		}
 
-		http.SetCookie(w, &http.Cookie{
-			Name:     "session_token",
-			Value:    token,
-			HttpOnly: true,
-			Path:     "/",
-		})
-		http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+		setSessionCookie(w, r, token)
+		if next == "" {
+			next = "/dashboard"
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
 	})
 	http.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("session_token")
@@ -159,6 +193,43 @@ func startServer(db *sql.DB) {
 		)
 	})
 
+	http.HandleFunc("/chama/close", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := requireSameOrigin(r); err != nil {
+			http.Error(w, "Invalid request origin", http.StatusForbidden)
+			return
+		}
+
+		memberID, err := getLoggedInMemberID(r, db)
+		if err != nil {
+			http.Redirect(w, r, "/login-page", http.StatusSeeOther)
+			return
+		}
+
+		chamaID, err := strconv.ParseInt(r.FormValue("chama_id"), 10, 64)
+		if err != nil || chamaID <= 0 {
+			http.Error(w, "Invalid Chama ID", http.StatusBadRequest)
+			return
+		}
+
+		role, err := GetMemberRoleInChama(db, chamaID, memberID)
+		if err != nil || !strings.EqualFold(role, "admin") {
+			http.Error(w, "Only a Chama admin can close it", http.StatusForbidden)
+			return
+		}
+
+		if err := CloseChama(db, chamaID); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+
+		_ = RecordAuditEvent(db, chamaID, memberID, "Chama closed", "Chama was closed by an administrator.")
+		http.Redirect(w, r, "/dashboard?chama_id="+strconv.FormatInt(chamaID, 10), http.StatusSeeOther)
+	})
+
 	http.HandleFunc("/profile-page", func(w http.ResponseWriter, r *http.Request) {
 		memberID, err := getLoggedInMemberID(r, db)
 		if err != nil {
@@ -189,6 +260,7 @@ func startServer(db *sql.DB) {
 			DefaultPayoutMethod   string
 			NotifySMS             bool
 			NotifyEmail           bool
+			Message               string
 		}{
 			Saved:                 saved,
 			Editing:               editing,
@@ -203,10 +275,10 @@ func startServer(db *sql.DB) {
 			DefaultPayoutMethod:   profile.DefaultPayoutMethod.String,
 			NotifySMS:             profile.NotifySMS,
 			NotifyEmail:           profile.NotifyEmail,
+			Message:               strings.TrimSpace(r.URL.Query().Get("message")),
 		}
 
-		tmpl := template.Must(template.ParseFiles("profile.html"))
-		tmpl.Execute(w, data)
+		renderTemplate(w, http.StatusOK, "profile.html", data)
 	})
 
 	http.HandleFunc("/profile", func(w http.ResponseWriter, r *http.Request) {
@@ -265,14 +337,14 @@ func startServer(db *sql.DB) {
 			ChamaID int64
 			Amount  float64
 			Phone   string
+			Message string
 		}{
 			ChamaID: chamaID,
 			Amount:  amount,
 			Phone:   profile.Phone.String,
 		}
 
-		tmpl := template.Must(template.ParseFiles("contribute.html"))
-		tmpl.Execute(w, data)
+		renderTemplate(w, http.StatusOK, "contribute.html", data)
 	})
 
 	http.HandleFunc("/contribute", func(w http.ResponseWriter, r *http.Request) {
@@ -342,26 +414,41 @@ func startServer(db *sql.DB) {
 			return
 		}
 
-		phone, validPhone := normalizeKenyanPhone(r.FormValue("phone"))
+		renderContributeMessage := func(status int, message string, amount float64, phone string) {
+			renderTemplate(w, status, "contribute.html", struct {
+				ChamaID int64
+				Amount  float64
+				Phone   string
+				Message string
+			}{
+				ChamaID: chamaID,
+				Amount:  amount,
+				Phone:   phone,
+				Message: message,
+			})
+		}
+
+		rawPhone := strings.TrimSpace(r.FormValue("phone"))
+		phone, validPhone := normalizeKenyanPhone(rawPhone)
 		if !validPhone {
-			http.Error(w, "Enter a valid Kenyan phone number", http.StatusBadRequest)
+			renderContributeMessage(http.StatusBadRequest, "Enter a valid Kenyan phone number (e.g. 07XXXXXXXX).", 0, rawPhone)
 			return
 		}
 		amountStr := r.FormValue("amount")
 		amount, err := strconv.Atoi(amountStr)
 		if err != nil || amount <= 0 {
-			http.Error(w, "Amount must be a positive whole number", http.StatusBadRequest)
+			renderContributeMessage(http.StatusBadRequest, "Amount must be a positive whole number.", 0, phone)
 			return
 		}
 
 		consumerKey, consumerSecret := getDarajaCredentials()
 		if strings.TrimSpace(consumerKey) == "" || strings.TrimSpace(consumerSecret) == "" {
-			http.Error(w, "M-Pesa payment service is not configured", http.StatusServiceUnavailable)
+			renderContributeMessage(http.StatusServiceUnavailable, "M-Pesa payment service is not configured.", float64(amount), phone)
 			return
 		}
 		token, err := getAccessToken(consumerKey, consumerSecret)
 		if err != nil {
-			fmt.Fprintln(w, "Failed to get access token:", err)
+			renderContributeMessage(http.StatusBadGateway, "Failed to reach M-Pesa authorization service: "+err.Error(), float64(amount), phone)
 			return
 		}
 
@@ -374,7 +461,7 @@ func startServer(db *sql.DB) {
 			phone,
 		)
 		if err != nil {
-			http.Error(w, "Could not create pending contribution", http.StatusInternalServerError)
+			renderContributeMessage(http.StatusInternalServerError, "Could not create pending contribution.", float64(amount), phone)
 			return
 		}
 
@@ -383,7 +470,7 @@ func startServer(db *sql.DB) {
 			// A transport or response error can be ambiguous: Daraja may have
 			// accepted the request even if this application did not receive
 			// its response. Keep the attempt pending for reconciliation.
-			fmt.Fprintln(w, "M-Pesa request status is unknown. Your payment attempt has been recorded; please contact support before retrying.")
+			renderContributeMessage(http.StatusAccepted, "M-Pesa request status is unknown. Your payment attempt has been recorded; please check your ledger or contact support before retrying.", float64(amount), phone)
 			return
 		}
 
@@ -391,55 +478,103 @@ func startServer(db *sql.DB) {
 			if markErr := MarkSTKContributionFailed(db, contributionID); markErr != nil {
 				fmt.Println("Failed to mark rejected STK contribution:", markErr)
 			}
-			fmt.Fprintln(w, "STK push rejected:", stkResp.ResponseDescription)
+			renderContributeMessage(http.StatusBadGateway, "STK push rejected: "+stkResp.ResponseDescription, float64(amount), phone)
 			return
 		}
 
 		if strings.TrimSpace(stkResp.CheckoutRequestID) == "" {
-			fmt.Fprintln(w, "Daraja accepted the request but returned no checkout ID. The payment attempt remains pending for investigation.")
+			renderContributeMessage(http.StatusAccepted, "Daraja accepted the request but returned no checkout ID. The payment attempt remains pending for investigation.", float64(amount), phone)
 			return
 		}
 
 		if err := AttachSTKCheckoutRequestID(db, contributionID, stkResp.CheckoutRequestID); err != nil {
-			fmt.Fprintln(w, "Daraja accepted the request, but its checkout ID could not be saved. The payment attempt remains pending; please contact support before retrying.")
+			renderContributeMessage(http.StatusAccepted, "Daraja accepted the request, but its checkout ID could not be saved. The payment attempt remains pending; please contact support before retrying.", float64(amount), phone)
 			return
 		}
 
-		fmt.Fprintf(w, "Check your phone (%s) to complete the M-Pesa payment.", phone)
+		renderContributeMessage(http.StatusOK, fmt.Sprintf("Check your phone (%s) to complete the M-Pesa payment.", phone), float64(amount), phone)
 	})
 	http.HandleFunc("/admin/set-settings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := requireSameOrigin(r); err != nil {
+			http.Error(w, "Invalid request origin", http.StatusForbidden)
+			return
+		}
 		chamaID, _ := strconv.ParseInt(r.FormValue("chama_id"), 10, 64)
 		if chamaID == 0 {
 			chamaID, _ = strconv.ParseInt(r.URL.Query().Get("chama_id"), 10, 64)
 		}
-		if _, err := requireChamaRole(db, r, chamaID, "admin"); err != nil {
+		memberID, err := requireChamaRole(db, r, chamaID, "admin")
+		if err != nil {
 			http.Error(w, "Admin access required", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodPost {
-			fmt.Fprintln(w, "Please submit this form using POST")
-			return
-		}
 
-		amountStr := r.FormValue("amount")
-		amount, err := strconv.ParseFloat(amountStr, 64)
+		existing, _ := GetGroupSettingsByChama(db, chamaID)
+
+		amount, err := strconv.ParseFloat(r.FormValue("amount"), 64)
 		if err != nil {
-			fmt.Fprintln(w, "Invalid amount")
+			http.Redirect(w, r, fmt.Sprintf("/rules?chama_id=%d&error=%s", chamaID, url.QueryEscape("Invalid contribution amount")), http.StatusSeeOther)
 			return
 		}
-
 		frequency := r.FormValue("frequency")
 
-		err = SetGroupSettings(db, amount, frequency)
+		gracePeriod := 0
+		if raw := strings.TrimSpace(r.FormValue("grace_period_days")); raw != "" {
+			gracePeriod, err = strconv.Atoi(raw)
+			if err != nil {
+				http.Redirect(w, r, fmt.Sprintf("/rules?chama_id=%d&error=%s", chamaID, url.QueryEscape("Invalid grace period")), http.StatusSeeOther)
+				return
+			}
+		} else if existing != nil {
+			gracePeriod = existing.GracePeriodDays
+		}
+
+		penaltyType := strings.TrimSpace(r.FormValue("late_penalty_type"))
+		if penaltyType == "" && existing != nil {
+			penaltyType = existing.LatePenaltyType
+		}
+
+		penaltyAmount := 0.0
+		if raw := strings.TrimSpace(r.FormValue("late_penalty_amount")); raw != "" {
+			penaltyAmount, err = strconv.ParseFloat(raw, 64)
+			if err != nil {
+				http.Redirect(w, r, fmt.Sprintf("/rules?chama_id=%d&error=%s", chamaID, url.QueryEscape("Invalid late penalty amount")), http.StatusSeeOther)
+				return
+			}
+		} else if existing != nil {
+			penaltyAmount = existing.LatePenaltyAmount
+		}
+
+		welfareReserve := 0.0
+		if raw := strings.TrimSpace(r.FormValue("welfare_reserve_amount")); raw != "" {
+			welfareReserve, err = strconv.ParseFloat(raw, 64)
+			if err != nil {
+				http.Redirect(w, r, fmt.Sprintf("/rules?chama_id=%d&error=%s", chamaID, url.QueryEscape("Invalid welfare reserve amount")), http.StatusSeeOther)
+				return
+			}
+		} else if existing != nil {
+			welfareReserve = existing.WelfareReserveAmount
+		}
+
+		err = SetGroupSettingsForChama(db, chamaID, GroupSettings{
+			ContributionAmount:   amount,
+			Frequency:            frequency,
+			GracePeriodDays:      gracePeriod,
+			LatePenaltyType:      penaltyType,
+			LatePenaltyAmount:    penaltyAmount,
+			WelfareReserveAmount: welfareReserve,
+		})
 		if err != nil {
-			fmt.Fprintln(w, "Failed to set group settings:", err)
+			http.Redirect(w, r, fmt.Sprintf("/rules?chama_id=%d&error=%s", chamaID, url.QueryEscape(err.Error())), http.StatusSeeOther)
 			return
 		}
 
-		if memberID, err := getLoggedInMemberID(r, db); err == nil {
-			RecordAuditEvent(db, chamaID, memberID, "Rule change", fmt.Sprintf("Contribution set to KES %.2f with %s schedule.", amount, frequency))
-		}
-		fmt.Fprintln(w, "Group settings updated successfully")
+		_ = RecordAuditEvent(db, chamaID, memberID, "Rule change", fmt.Sprintf("Contribution set to KES %.2f (%s).", amount, frequency))
+		http.Redirect(w, r, fmt.Sprintf("/rules?chama_id=%d&saved=true", chamaID), http.StatusSeeOther)
 	})
 
 	http.HandleFunc("/admin/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -451,7 +586,7 @@ func startServer(db *sql.DB) {
 			http.Error(w, "Admin access required", http.StatusForbidden)
 			return
 		}
-		settings, err := GetGroupSettings(db)
+		settings, err := GetGroupSettingsByChama(db, chamaID)
 		if err != nil {
 			fmt.Fprintln(w, "Failed to get group settings:", err)
 			return
@@ -475,20 +610,20 @@ func startServer(db *sql.DB) {
 			http.Error(w, "Admin access required", http.StatusForbidden)
 			return
 		}
-		members, err := GetAllMembers(db)
+		members, err := GetChamaRoster(db, chamaID)
 		if err != nil {
 			fmt.Fprintln(w, "Failed to get members:", err)
 			return
 		}
 
 		for _, m := range members {
-			fmt.Fprintln(w, m.ID, m.Name, m.Phone, m.Email, m.Role)
+			fmt.Fprintln(w, m.MemberID, m.Name, m.Role)
 		}
 	})
 	http.HandleFunc("/dashboard", func(w http.ResponseWriter, r *http.Request) {
 		memberID, err := getLoggedInMemberID(r, db)
 		if err != nil {
-			fmt.Fprintln(w, "Please log in to view the dashboard")
+			http.Redirect(w, r, "/login-page?next="+url.QueryEscape("/dashboard"), http.StatusSeeOther)
 			return
 		}
 
@@ -555,8 +690,32 @@ func startServer(db *sql.DB) {
 		amount, frequency, _ := GetGroupSettingsForChama(db, activeChamaID)
 		contributions, _ := GetRecentContributionsForChama(db, activeChamaID, 10)
 		recipientName, _, queuePos := GetPayoutQueueInfo(db, activeChamaID, memberID)
-		cycleSummary, _ := GetCycleSummary(db, activeChamaID)
-		userSummary, _ := GetUserCycleSummary(db, activeChamaID, memberID)
+
+		var totalActive int
+		db.QueryRow("SELECT COUNT(*) FROM chama_members WHERE chama_id = ? AND status = 'active'", activeChamaID).Scan(&totalActive)
+
+		var cycleSummary *CycleSummary
+		var userSummary *UserCycleSummary
+		if strings.EqualFold(activeChamaStatus, "active") {
+			cycleSummary, _ = GetCycleSummary(db, activeChamaID)
+			userSummary, _ = GetUserCycleSummary(db, activeChamaID, memberID)
+		}
+		if cycleSummary == nil {
+			cycleSummary = &CycleSummary{
+				TargetAmount:      amount,
+				TotalExpectedPool: amount * float64(totalActive),
+				RecipientName:     recipientName,
+				TotalActive:       totalActive,
+			}
+		}
+		if userSummary == nil {
+			userSummary = &UserCycleSummary{
+				QueuePosition:   queuePos,
+				TotalActive:     totalActive,
+				ExpectedLumpSum: amount * float64(totalActive),
+			}
+		}
+
 		pendingRequests, _ := GetMyJoinRequests(db, memberID)
 		notifications, _ := GetNotifications(db, memberID)
 
@@ -567,7 +726,17 @@ func startServer(db *sql.DB) {
 		db.QueryRow("SELECT COUNT(*) FROM contributions WHERE chama_id = ? AND member_id = ? AND status = 'synced'", activeChamaID, memberID).Scan(&paidCount)
 		personalPaid := paidCount > 0
 
-		isAdminOrTreasurer := activeRole == "admin" || activeRole == "treasurer"
+		isAdmin := activeRole == "admin"
+		isAdminOrTreasurer := isAdmin || activeRole == "treasurer"
+		canActivate := false
+		activationNote := ""
+		if strings.EqualFold(activeChamaStatus, "forming") && isAdmin {
+			if actErr := CanActivateChama(db, activeChamaID); actErr != nil {
+				activationNote = actErr.Error()
+			} else {
+				canActivate = true
+			}
+		}
 
 		data := struct {
 			FirstName           string
@@ -583,7 +752,10 @@ func startServer(db *sql.DB) {
 			RecipientName       string
 			QueuePosition       int
 			PersonalPaid        bool
+			IsAdmin             bool
 			IsAdminOrTreasurer  bool
+			CanActivate         bool
+			ActivationNote      string
 			Cycle               *CycleSummary
 			UserCycle           *UserCycleSummary
 			PendingRequests     []JoinRequest
@@ -603,7 +775,10 @@ func startServer(db *sql.DB) {
 			RecipientName:       recipientName,
 			QueuePosition:       queuePos,
 			PersonalPaid:        personalPaid,
+			IsAdmin:             isAdmin,
 			IsAdminOrTreasurer:  isAdminOrTreasurer,
+			CanActivate:         canActivate,
+			ActivationNote:      activationNote,
 			Cycle:               cycleSummary,
 			UserCycle:           userSummary,
 			PendingRequests:     pendingRequests,
@@ -611,8 +786,7 @@ func startServer(db *sql.DB) {
 			Notifications:       notifications,
 		}
 
-		tmpl := template.Must(template.ParseFiles("dashboard.html"))
-		tmpl.Execute(w, data)
+		renderTemplate(w, http.StatusOK, "dashboard.html", data)
 	})
 	http.HandleFunc("/withdraw/request-page", func(w http.ResponseWriter, r *http.Request) {
 		_, err := getLoggedInMemberID(r, db)
@@ -629,8 +803,10 @@ func startServer(db *sql.DB) {
 			http.Error(w, "Active Chama membership required", http.StatusForbidden)
 			return
 		}
-		tmpl := template.Must(template.ParseFiles("withdraw-request.html"))
-		tmpl.Execute(w, struct{ ChamaID int64 }{ChamaID: chamaID})
+		renderTemplate(w, http.StatusOK, "withdraw-request.html", struct {
+			ChamaID int64
+			Message string
+		}{ChamaID: chamaID})
 	})
 
 	http.HandleFunc("/withdraw/request", func(w http.ResponseWriter, r *http.Request) {
@@ -658,7 +834,10 @@ func startServer(db *sql.DB) {
 		amountStr := r.FormValue("amount")
 		amount, err := strconv.ParseFloat(amountStr, 64)
 		if err != nil {
-			fmt.Fprintln(w, "Invalid amount")
+			renderTemplate(w, http.StatusBadRequest, "withdraw-request.html", struct {
+				ChamaID int64
+				Message string
+			}{ChamaID: chamaID, Message: "Invalid withdrawal amount."})
 			return
 		}
 
@@ -666,7 +845,10 @@ func startServer(db *sql.DB) {
 
 		withdrawalID, err := CreateWithdrawal(db, requestedBy, chamaID, amount, reason)
 		if err != nil {
-			fmt.Fprintln(w, "Failed to create withdrawal request:", err)
+			renderTemplate(w, http.StatusBadRequest, "withdraw-request.html", struct {
+				ChamaID int64
+				Message string
+			}{ChamaID: chamaID, Message: err.Error()})
 			return
 		}
 
@@ -906,8 +1088,8 @@ func startServer(db *sql.DB) {
 			http.Error(w, "Failed to load notifications", http.StatusInternalServerError)
 			return
 		}
-		tmpl := template.Must(template.ParseFiles("notifications.html"))
-		tmpl.Execute(w, struct{ Notifications []Notification }{notifications})
+		_ = MarkNotificationsRead(db, memberID)
+		renderTemplate(w, http.StatusOK, "notifications.html", struct{ Notifications []Notification }{notifications})
 	})
 
 	http.HandleFunc("/chama/discover", func(w http.ResponseWriter, r *http.Request) {
@@ -1176,23 +1358,43 @@ func startServer(db *sql.DB) {
 		role, _ := GetMemberRoleInChama(db, chamaID, memberID)
 		isAdmin := role == "admin"
 
-		var chamaName string
-		db.QueryRow("SELECT name FROM chamas WHERE id = ?", chamaID).Scan(&chamaName)
+		var chamaName, lifecycleStatus string
+		db.QueryRow("SELECT name, lifecycle_status FROM chamas WHERE id = ?", chamaID).Scan(&chamaName, &lifecycleStatus)
 
-		data := struct {
-			ChamaID   int64
-			ChamaName string
-			Roster    []RosterMember
-			IsAdmin   bool
-		}{
-			ChamaID:   chamaID,
-			ChamaName: chamaName,
-			Roster:    roster,
-			IsAdmin:   isAdmin,
+		isForming := strings.EqualFold(lifecycleStatus, "forming")
+		canActivate := false
+		activationNote := ""
+		if isForming && isAdmin {
+			if actErr := CanActivateChama(db, chamaID); actErr != nil {
+				activationNote = actErr.Error()
+			} else {
+				canActivate = true
+			}
 		}
 
-		tmpl := template.Must(template.ParseFiles("chama-roster.html"))
-		tmpl.Execute(w, data)
+		data := struct {
+			ChamaID         int64
+			ChamaName       string
+			LifecycleStatus string
+			IsForming       bool
+			Roster          []RosterMember
+			IsAdmin         bool
+			CanActivate     bool
+			ActivationNote  string
+			Message         string
+		}{
+			ChamaID:         chamaID,
+			ChamaName:       chamaName,
+			LifecycleStatus: lifecycleStatus,
+			IsForming:       isForming,
+			Roster:          roster,
+			IsAdmin:         isAdmin,
+			CanActivate:     canActivate,
+			ActivationNote:  activationNote,
+			Message:         strings.TrimSpace(r.URL.Query().Get("message")),
+		}
+
+		renderTemplate(w, http.StatusOK, "chama-roster.html", data)
 	})
 	http.HandleFunc("/chama/invite", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

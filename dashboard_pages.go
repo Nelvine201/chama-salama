@@ -333,6 +333,9 @@ func registerDashboardSubpageRoutes(db *sql.DB) {
 			return
 		}
 
+		role, _ := GetMemberRoleInChama(db, chamaID, memberID)
+		lifecycleStatus, _ := GetChamaLifecycleStatus(db, chamaID)
+
 		var d RuleData
 		db.QueryRow(`SELECT contribution_amount, frequency, grace_period_days,
 			late_penalty_type, late_penalty_amount, approval_threshold,
@@ -344,10 +347,22 @@ func registerDashboardSubpageRoutes(db *sql.DB) {
 
 		tmpl := templateMust("rules.html")
 		tmpl.Execute(w, struct {
-			ChamaID   int64
-			ChamaName string
-			Rules     RuleData
-		}{chamaID, chamaName, d})
+			ChamaID         int64
+			ChamaName       string
+			Rules           RuleData
+			IsAdmin         bool
+			LifecycleStatus string
+			Saved           bool
+			ErrorMessage    string
+		}{
+			ChamaID:         chamaID,
+			ChamaName:       chamaName,
+			Rules:           d,
+			IsAdmin:         strings.EqualFold(role, "admin"),
+			LifecycleStatus: lifecycleStatus,
+			Saved:           r.URL.Query().Get("saved") == "true",
+			ErrorMessage:    strings.TrimSpace(r.URL.Query().Get("error")),
+		})
 	})
 }
 
@@ -360,7 +375,7 @@ func loadLedgerRows(db *sql.DB, chamaID int64, search string) []LedgerRow {
 	like := "%" + search + "%"
 
 	rows, err := db.Query(`SELECT c.paid_on, m.name, 'Contribution', c.amount,
-		COALESCE(c.checkout_request_id, '-'), c.status
+		COALESCE(NULLIF(c.mpesa_receipt_number, ''), NULLIF(c.checkout_request_id, ''), '-'), c.status
 		FROM contributions c JOIN members m ON m.id=c.member_id
 		WHERE c.chama_id=? AND (m.name LIKE ? OR c.paid_on LIKE ? OR c.status LIKE ?)
 		UNION ALL
@@ -376,8 +391,19 @@ func loadLedgerRows(db *sql.DB, chamaID int64, search string) []LedgerRow {
 	for rows.Next() {
 		var x LedgerRow
 		if rows.Scan(&x.Date, &x.Member, &x.Type, &x.Amount, &x.Receipt, &x.Status) == nil {
-			if x.Status == "synced" {
+			switch strings.ToLower(strings.TrimSpace(x.Status)) {
+			case "synced":
 				x.Status = "Synced"
+			case "disbursed":
+				x.Status = "Disbursed"
+			case "approved":
+				x.Status = "Approved"
+			case "pending":
+				x.Status = "Pending"
+			case "failed":
+				x.Status = "Failed"
+			case "rejected":
+				x.Status = "Rejected"
 			}
 			result = append(result, x)
 		}

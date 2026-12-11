@@ -121,12 +121,17 @@
       <a class="active" href="/dashboard?chama_id={{.ActiveChamaID}}">Dashboard</a>
       <a href="/chama/my-chamas">My Chamas</a>
       <a href="/chama/discover">Discover Groups</a>
+      <a href="/chama/invitations">Invitations</a>
+      <a href="/chama/roster?chama_id={{.ActiveChamaID}}">Members Roster</a>
       <a href="/rotation?chama_id={{.ActiveChamaID}}">Rotation Schedule</a>
       <a href="/history?chama_id={{.ActiveChamaID}}">Group History</a>
       <a href="/ledger?chama_id={{.ActiveChamaID}}">Master Ledger</a>
       <a href="/rules?chama_id={{.ActiveChamaID}}">Group Rules &amp; Fines</a>
+      {{if .IsAdmin}}
+      <a href="/chama/member-requests?chama_id={{.ActiveChamaID}}">Member Approvals</a>
+      <a href="/rules?chama_id={{.ActiveChamaID}}">Admin Settings</a>
+      {{end}}
       {{if .IsAdminOrTreasurer}}
-      <a href="/chama/member-requests?chama_id={{.ActiveChamaID}}">Admin Settings &amp; Approvals</a>
       <a href="/withdraw/approve-page">Withdrawal Approvals</a>
       {{end}}
     </nav>
@@ -161,8 +166,8 @@
                 <strong>{{.Title}}</strong>
                 <p>{{.Message}}</p>
                 <small>{{.CreatedAt}}</small>
-                {{if eq .Type "withdrawal_request"}}
-                  <div class="notification-actions"><a href="/withdraw/approve-page?withdrawal_id={{.ID}}">Review</a></div>
+                {{if and (eq .Type "withdrawal_request") .ReferenceID.Valid}}
+                  <div class="notification-actions"><a href="/withdraw/approve-page?withdrawal_id={{.ReferenceID.Int64}}">Review</a></div>
                 {{end}}
               </article>
             {{else}}
@@ -206,6 +211,32 @@
     </section>
     {{end}}
 
+    {{if eq .ActiveChamaStatus "forming"}}
+    <section class="payment">
+      <div class="payment-copy">
+        <div class="payment-icon">S</div>
+        <div>
+          <strong>Setup in progress — Chama is forming</strong>
+          <small>
+            {{if .IsAdmin}}
+              {{if .CanActivate}}Your Chama meets all requirements and is ready to activate.{{else}}Before activating: {{.ActivationNote}}.{{end}}
+            {{else}}
+              Contributions and payout cycles will begin once the Chama admin activates this group.
+            {{end}}
+          </small>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn" style="border:1px solid var(--forest);color:var(--forest)" href="/chama/roster?chama_id={{.ActiveChamaID}}">Manage Members</a>
+        {{if and .IsAdmin .CanActivate}}
+        <form action="/chama/activate" method="POST" style="margin:0">
+          <input type="hidden" name="chama_id" value="{{.ActiveChamaID}}">
+          <button class="btn btn-primary" type="submit">Activate Chama</button>
+        </form>
+        {{end}}
+      </div>
+    </section>
+    {{else if eq .ActiveChamaStatus "active"}}
     <section class="payment">
       <div class="payment-copy">
         <div class="payment-icon">M</div>
@@ -221,6 +252,7 @@
       </div>
       {{if not .UserCycle.HasPaid}}<button class="btn btn-primary" onclick="openPayment()">Pay via M-Pesa STK</button>{{end}}
     </section>
+    {{end}}
 
     <section class="cards">
       <article class="card">
@@ -249,7 +281,7 @@
       <article class="card">
         <div class="section-title">
           <h3>Recent Contributions</h3>
-          <span style="font-size:11px;color:var(--muted)">Latest 3</span>
+          <span style="font-size:11px;color:var(--muted)">Latest 10</span>
         </div>
         {{if .Contributions}}
           {{range .Contributions}}
@@ -269,7 +301,7 @@
         <div class="quick">
           <a href="/withdraw/request-page?chama_id={{.ActiveChamaID}}">Request Withdrawal</a>
           <a href="/rules?chama_id={{.ActiveChamaID}}">Group Rules &amp; Fines</a>
-          {{if .IsAdminOrTreasurer}}<a href="/chama/member-requests?chama_id={{.ActiveChamaID}}">Review Pending Members</a>{{end}}
+          {{if .IsAdmin}}<a href="/chama/member-requests?chama_id={{.ActiveChamaID}}">Review Pending Members</a>{{end}}
         </div>
       </article>
     </section>

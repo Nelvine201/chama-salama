@@ -109,6 +109,14 @@ func GetNotifications(db *sql.DB, memberID int64) ([]Notification, error) {
 	return result, rows.Err()
 }
 
+func MarkNotificationsRead(db *sql.DB, memberID int64) error {
+	_, err := db.Exec(
+		"UPDATE notifications SET read_at = CURRENT_TIMESTAMP WHERE member_id = ? AND read_at IS NULL",
+		memberID,
+	)
+	return err
+}
+
 func CreateNotification(db *sql.DB, memberID int64, title, message, notificationType string) error {
 	_, err := db.Exec("INSERT INTO notifications (member_id, title, message, type) VALUES (?, ?, ?, ?)", memberID, title, message, notificationType)
 	return err

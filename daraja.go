@@ -113,6 +113,11 @@ func sendStkPush(accessToken, phone string, amount int) (*StkResponse, error) {
 		return nil, fmt.Errorf("invalid Kenyan M-Pesa phone number")
 	}
 
+	callbackURL := strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_URL"))
+	if callbackURL == "" {
+		callbackURL = "https://chama-salama.onrender.com/callback"
+	}
+
 	payload := map[string]interface{}{
 		"BusinessShortCode": darajaShortcode,
 		"Password":          password,
@@ -122,7 +127,7 @@ func sendStkPush(accessToken, phone string, amount int) (*StkResponse, error) {
 		"PartyA":            phone,
 		"PartyB":            darajaShortcode,
 		"PhoneNumber":       phone,
-		"CallBackURL":       "https://chama-salama.onrender.com/callback",
+		"CallBackURL":       callbackURL,
 		"AccountReference":  "ChamaSalama",
 		"TransactionDesc":   "Chama contribution",
 	}

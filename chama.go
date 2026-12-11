@@ -681,7 +681,7 @@ func GetMemberChamaCards(db *sql.DB, memberID int64) ([]ChamaCard, error) {
 					SELECT member_id
 					FROM chama_members
 					WHERE chama_id = ? AND status = 'active'
-					ORDER BY joined_at
+					ORDER BY joined_at, id
 					LIMIT 1 OFFSET ?
 				)`,
 				m.ChamaID, position,
@@ -689,14 +689,11 @@ func GetMemberChamaCards(db *sql.DB, memberID int64) ([]ChamaCard, error) {
 
 			db.QueryRow(
 				`SELECT COUNT(*) + 1
-				 FROM chama_members
-				 WHERE chama_id = ? AND status = 'active'
-				 AND joined_at < (
-					SELECT joined_at
-					FROM chama_members
-					WHERE chama_id = ? AND member_id = ?
-				 )`,
-				m.ChamaID, m.ChamaID, memberID,
+				 FROM chama_members cm
+				 JOIN chama_members target ON target.chama_id = cm.chama_id AND target.member_id = ? AND target.status = 'active'
+				 WHERE cm.chama_id = ? AND cm.status = 'active'
+				 AND (cm.joined_at < target.joined_at OR (cm.joined_at = target.joined_at AND cm.id < target.id))`,
+				memberID, m.ChamaID,
 			).Scan(&c.QueuePosition)
 
 			var paidCount int
@@ -738,7 +735,11 @@ func GetMemberChamaCards(db *sql.DB, memberID int64) ([]ChamaCard, error) {
 
 func GetGroupBalanceForChama(db *sql.DB, chamaID int64) (float64, error) {
 	var total float64
-	err := db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM contributions WHERE chama_id = ? AND status = 'synced'", chamaID).Scan(&total)
+	err := db.QueryRow(`
+		SELECT
+			COALESCE((SELECT SUM(amount) FROM contributions WHERE chama_id = ? AND status = 'synced'), 0) -
+			COALESCE((SELECT SUM(amount) FROM withdrawals WHERE chama_id = ? AND status IN ('DISBURSED', 'approved')), 0)
+	`, chamaID, chamaID).Scan(&total)
 	return total, err
 }
 
@@ -774,15 +775,31 @@ func GetPayoutQueueInfo(db *sql.DB, chamaID, memberID int64) (recipientName stri
 	db.QueryRow("SELECT payout_position FROM group_settings WHERE chama_id = ? LIMIT 1", chamaID).Scan(&position)
 	db.QueryRow(
 		`SELECT name FROM members WHERE id = (
-			SELECT member_id FROM chama_members WHERE chama_id = ? AND status = 'active' ORDER BY joined_at LIMIT 1 OFFSET ?
+			SELECT member_id FROM chama_members WHERE chama_id = ? AND status = 'active' ORDER BY joined_at, id LIMIT 1 OFFSET ?
 		)`, chamaID, position,
 	).Scan(&recipientName)
 	db.QueryRow(
-		`SELECT COUNT(*) + 1 FROM chama_members WHERE chama_id = ? AND status = 'active' AND joined_at < (
-			SELECT joined_at FROM chama_members WHERE chama_id = ? AND member_id = ?
-		)`, chamaID, chamaID, memberID,
+		`SELECT COUNT(*) + 1
+		 FROM chama_members cm
+		 JOIN chama_members target ON target.chama_id = cm.chama_id AND target.member_id = ? AND target.status = 'active'
+		 WHERE cm.chama_id = ? AND cm.status = 'active'
+		   AND (cm.joined_at < target.joined_at OR (cm.joined_at = target.joined_at AND cm.id < target.id))`,
+		memberID, chamaID,
 	).Scan(&queuePos)
 	return
+}
+
+func addCycleFrequency(base time.Time, frequency string, periods int) (time.Time, error) {
+	switch strings.ToLower(strings.TrimSpace(frequency)) {
+	case "weekly":
+		return base.AddDate(0, 0, 7*periods), nil
+	case "biweekly", "bi-weekly", "every two weeks":
+		return base.AddDate(0, 0, 14*periods), nil
+	case "monthly":
+		return base.AddDate(0, periods, 0), nil
+	default:
+		return time.Time{}, fmt.Errorf("unsupported payout frequency: %s", frequency)
+	}
 }
 
 type CycleSummary struct {
@@ -840,7 +857,7 @@ func GetOrCreateCurrentCycle(db *sql.DB, chamaID int64) (int64, int, string, err
 		err = db.QueryRow(
 			`SELECT member_id FROM chama_members
 			 WHERE chama_id = ? AND status = 'active'
-			 ORDER BY joined_at
+			 ORDER BY joined_at, id
 			 LIMIT 1 OFFSET ?`,
 			chamaID, position,
 		).Scan(&recipientID)
@@ -933,7 +950,7 @@ func CompleteCurrentCycle(db *sql.DB, chamaID int64) error {
 		SELECT member_id
 		FROM chama_members
 		WHERE chama_id = ? AND status = 'active'
-		ORDER BY joined_at
+		ORDER BY joined_at, id
 	`, chamaID)
 	if err != nil {
 		return err
@@ -958,14 +975,15 @@ func CompleteCurrentCycle(db *sql.DB, chamaID int64) error {
 	if len(members) == 0 {
 		return fmt.Errorf("no active members in this chama")
 	}
-	// Load the required contribution amount for each member.
+	// Load the required contribution amount and configured round count.
 	var contributionAmount float64
+	var numberOfRounds int
 	err = tx.QueryRow(`
-	SELECT contribution_amount
+	SELECT contribution_amount, COALESCE(number_of_rounds, 0)
 	FROM group_settings
 	WHERE chama_id = ?
 	LIMIT 1
-`, chamaID).Scan(&contributionAmount)
+`, chamaID).Scan(&contributionAmount, &numberOfRounds)
 	if err != nil {
 		return err
 	}
@@ -1054,20 +1072,14 @@ func CompleteCurrentCycle(db *sql.DB, chamaID int64) error {
 		return err
 	}
 
-	nextDueDate, err := time.Parse("2006-01-02", dueDate)
+	parsedDueDate, err := time.Parse("2006-01-02", dueDate)
 	if err != nil {
 		return err
 	}
 
-	switch strings.ToLower(frequency) {
-	case "weekly":
-		nextDueDate = nextDueDate.AddDate(0, 0, 7)
-	case "biweekly", "bi-weekly", "every two weeks":
-		nextDueDate = nextDueDate.AddDate(0, 0, 14)
-	case "monthly":
-		nextDueDate = nextDueDate.AddDate(0, 1, 0)
-	default:
-		return fmt.Errorf("unsupported payout frequency: %s", frequency)
+	nextDueDate, err := addCycleFrequency(parsedDueDate, frequency, 1)
+	if err != nil {
+		return err
 	}
 
 	result, err := tx.Exec(`
@@ -1086,6 +1098,17 @@ func CompleteCurrentCycle(db *sql.DB, chamaID int64) error {
 
 	if rowsAffected != 1 {
 		return fmt.Errorf("cycle was already completed or could not be updated")
+	}
+
+	if numberOfRounds > 0 && cycleNumber >= numberOfRounds {
+		if _, err := tx.Exec(`
+			UPDATE chamas
+			SET lifecycle_status = 'closed'
+			WHERE id = ?
+		`, chamaID); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 
 	result, err = tx.Exec(`
@@ -1111,6 +1134,30 @@ func CompleteCurrentCycle(db *sql.DB, chamaID int64) error {
 	}
 
 	return tx.Commit()
+}
+
+func CloseChama(db *sql.DB, chamaID int64) error {
+	if chamaID <= 0 {
+		return fmt.Errorf("valid chama ID is required")
+	}
+
+	result, err := db.Exec(`
+		UPDATE chamas
+		SET lifecycle_status = 'closed'
+		WHERE id = ? AND LOWER(lifecycle_status) IN ('forming', 'active')
+	`, chamaID)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected != 1 {
+		return fmt.Errorf("Chama is not found or is already closed")
+	}
+	return nil
 }
 
 func GetCycleSummary(db *sql.DB, chamaID int64) (*CycleSummary, error) {
@@ -1162,7 +1209,7 @@ func GetCycleSummary(db *sql.DB, chamaID int64) (*CycleSummary, error) {
 }
 
 func GetUserCycleSummary(db *sql.DB, chamaID, memberID int64) (*UserCycleSummary, error) {
-	cycleID, _, _, err := GetOrCreateCurrentCycle(db, chamaID)
+	cycleID, _, dueDate, err := GetOrCreateCurrentCycle(db, chamaID)
 	if err != nil {
 		return nil, err
 	}
@@ -1173,19 +1220,30 @@ func GetUserCycleSummary(db *sql.DB, chamaID, memberID int64) (*UserCycleSummary
 		chamaID, cycleID, memberID,
 	).Scan(&paidCount)
 
-	_, position, totalActive := GetPayoutQueueInfo(db, chamaID, memberID)
+	_, currentPosition, queuePos := GetPayoutQueueInfo(db, chamaID, memberID)
 
 	var amount float64
-	db.QueryRow("SELECT contribution_amount FROM group_settings WHERE chama_id = ? LIMIT 1", chamaID).Scan(&amount)
+	var frequency string
+	db.QueryRow("SELECT contribution_amount, frequency FROM group_settings WHERE chama_id = ? LIMIT 1", chamaID).Scan(&amount, &frequency)
 
 	var count int
 	db.QueryRow("SELECT COUNT(*) FROM chama_members WHERE chama_id = ? AND status = 'active'", chamaID).Scan(&count)
 
+	expectedPayoutDate := dueDate
+	if count > 0 && queuePos > 0 {
+		turnsAway := ((queuePos - 1) - (currentPosition % count) + count) % count
+		if baseDate, parseErr := time.Parse("2006-01-02", dueDate); parseErr == nil {
+			if computed, freqErr := addCycleFrequency(baseDate, frequency, turnsAway); freqErr == nil {
+				expectedPayoutDate = computed.Format("2006-01-02")
+			}
+		}
+	}
+
 	return &UserCycleSummary{
 		HasPaid:            paidCount > 0,
-		QueuePosition:      position,
+		QueuePosition:      queuePos,
 		TotalActive:        count,
 		ExpectedLumpSum:    amount * float64(count),
-		ExpectedPayoutDate: time.Now().AddDate(0, 0, 7*totalActive).Format("2006-01-02"),
+		ExpectedPayoutDate: expectedPayoutDate,
 	}, nil
 }
